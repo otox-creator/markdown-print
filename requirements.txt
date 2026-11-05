@@ -1,0 +1,5 @@
+markdown-it-py>=3.0
+weasyprint>=63
+# Optional fallback PDF engine (pure Python, degraded CSS support):
+#   uncomment to install, or run: pip install xhtml2pdf
+# xhtml2pdf>=0.2.16
