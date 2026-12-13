@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        python: ["3.12", "3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+      - name: Install Linux rendering libraries and fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core fonts-liberation
+      - name: Install macOS rendering libraries
+        if: runner.os == 'macOS'
+        run: brew list --versions pango || brew install pango
+      - name: Install locked dependencies
+        run: |
+          uv python install "$UV_PYTHON"
+          uv sync --locked --all-extras
+      - name: Check code and formatting
+        run: |
+          .venv/bin/ruff check markdown_print tests mdprint.py validate.py
+          .venv/bin/ruff format --check markdown_print tests mdprint.py validate.py
+          for script in *.sh scripts/*.sh; do bash -n "$script"; done
+      - name: Run regression tests
+        run: .venv/bin/python -m pytest -q
+      - name: Render both examples and verify the installed wheel
+        run: |
+          .venv/bin/mdprint-validate --strict --all --out-dir "$RUNNER_TEMP/examples"
+          uv build
+          uv venv "$RUNNER_TEMP/installed"
+          uv pip install --python "$RUNNER_TEMP/installed/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP"
+          installed/bin/mdprint-validate --strict --all --out-dir from-wheel

@@ -1,10 +1,11 @@
+import io
 from pathlib import Path
 from unittest.mock import patch
 
-import pymupdf
 import pytest
 from bs4 import BeautifulSoup
 from PIL import Image
+from pypdf import PdfReader
 
 from markdown_print.checks import inspect_build
 from markdown_print.cli import main
@@ -57,9 +58,9 @@ def test_themes(theme):
     build = generate(EXAMPLES / "lorem-ipsum.md", Options(theme=theme, paper="Letter", toc=True))
     result = inspect_build(build)
     assert not result["failures"], result
-    with pymupdf.open(stream=build.pdf, filetype="pdf") as doc:
-        assert doc[0].rect.width == pytest.approx(612, abs=0.1)
-        assert doc.get_toc()[0][1].startswith("Lorem Ipsum")
+    with PdfReader(io.BytesIO(build.pdf)) as doc:
+        assert float(doc.pages[0].mediabox.width) == pytest.approx(612, abs=0.1)
+        assert doc.outline[0].title.startswith("Lorem Ipsum")
     assert b'class="c1"' in build.html
 
 

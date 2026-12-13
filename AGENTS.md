@@ -51,7 +51,9 @@ Start in `markdown_print/`. The CLI and publication logic live in `cli.py` and
 `pipeline.py`. Markdown and resource handling live in `document.py` and
 `assets.py`. For typography see `themes.py` and `page.css`. PDF generation and
 recovery live in `pdf.py`. The validation entry point is `validation.py` and
-the checks live in `checks.py`.
+the checks live in `checks.py`. Use pypdf for PDF structure and attachments
+and pypdfium2 for text geometry and page rendering. Review dependency licenses
+when changing these libraries. The project code uses the MIT License.
 
 Preserve literal code and currency, versioned output names, input protection,
 source and output digest checks, and safe extraction paths. Reproduce each
@@ -70,10 +72,15 @@ For rendering changes, run both examples and inspect the pages.
 Use `./validate.sh --strict --out-dir output/checks`. Compare with a reviewed PDF using
 `--reference` when available. For attachment changes, extract into a fresh
 directory and compare every recovered file byte for byte with its input.
+Check older source bundles when changing the attachment format. For visual
+changes, refresh the tracked README previews with `./scripts/update-previews.sh`
+after installing Poppler and review each image for cropping and legibility.
 Browser checks are optional. See the README for engine installation.
 
 Keep generated documents, environments, browser binaries, caches and build
 outputs out of Git. Clean up only scratch files created for the task. Preserve
 user deliverables even when ignored. For archive checks, run
-`git status --short --ignored` and `git fsck --full`. Preserve the hidden `.git` directory
-with the archive so it retains the project's history.
+`git status --short --ignored` and `git fsck --full`. Preserve the hidden `.git`
+directory in private archives. For public distribution use the intended Git
+branch or a source archive. Local Git metadata and backups can contain private
+history. Review [SECURITY.md](SECURITY.md) before sharing documents or reports.

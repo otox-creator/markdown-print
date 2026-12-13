@@ -1,12 +1,15 @@
 [build-system]
-requires = ["hatchling>=1.26,<2"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
 name = "markdown-print"
-version = "0.2.0"
+version = "0.2.1"
 description = "Render, verify and recover portable Markdown documents"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = ["Development Status :: 3 - Alpha"]
 requires-python = ">=3.12"
 dependencies = [
   "beautifulsoup4>=4.13,<5",
@@ -15,7 +18,8 @@ dependencies = [
   "matplotlib>=3.10,<4",
   "pillow>=11",
   "pygments>=2.19,<3",
-  "pymupdf>=1.26,<2",
+  "pypdf>=7.3.1,<8",
+  "pypdfium2>=5.15.2,<6",
   "tinycss2>=1.4,<2",
   "weasyprint>=69,<71",
 ]
@@ -42,7 +46,9 @@ packages = ["markdown_print"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/markdown_print", "/examples/*.md", "/examples/*.svg", "/examples/*.css", "/tests",
-           "/README.md", "/pyproject.toml", "/uv.lock", "/*.sh", "/*.py", "/requirements*.txt"]
+           "/README.md", "/LICENSE", "/AGENTS.md", "/SECURITY.md", "/docs/previews/*.png",
+           "/scripts/*.sh", "/.github/workflows/ci.yml",
+           "/pyproject.toml", "/uv.lock", "/*.sh", "/*.py", "/requirements*.txt"]
 
 [tool.ruff]
 line-length = 100

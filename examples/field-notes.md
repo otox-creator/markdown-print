@@ -1,6 +1,6 @@
 # Measuring a river
 
-A field team can estimate the flow of a stream with a tape, a floating marker and a stopwatch. This example uses a **20 metre reach** and three timed runs to show how much a single observation can change the result.[^method]
+A field team can estimate surface speed with a tape, a floating marker and a stopwatch. This example uses a **20 metre reach** and three timed runs to show how much a single observation can change the result.[^method]
 
 ## The measurements
 

@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import io
 import re
 import unicodedata
 from collections import Counter
+from contextlib import closing
 from urllib.parse import unquote
 
-import pymupdf
+import pypdfium2 as pdfium
 from bs4 import BeautifulSoup
 from PIL import Image, ImageChops, ImageOps
+from pypdf import PdfReader
 
 from .assets import digest
 from .document import parser
-from .pdf import MANIFEST, read_bundle
+from .pdf import MANIFEST, build_marker, read_bundle
 
 
 def compact(text):
@@ -122,7 +125,7 @@ def code_layout(blocks, lines, result):
                 cursor = end
                 found = True
                 spaces = len(raw) - len(raw.lstrip())
-                indents.append((x + unit * (len(text) - len(text.lstrip())) - spaces * unit, unit))
+                indents.append((x - spaces * unit, unit))
                 if end > pos + 1:
                     result["warnings"].append(f"Code block {n} wraps on page {page}")
                 break
@@ -135,65 +138,112 @@ def code_layout(blocks, lines, result):
                 result["failures"].append(f"Code block {n} indentation changed in PDF")
 
 
-def check_pdf(soup, doc, blocks, result):
+def figure_labels(doc):
+    """Read only reachable structure children. Parent links point back up the tree."""
+    pending = [doc.root_object["/StructTreeRoot"]]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if hasattr(node, "get_object"):
+            node = node.get_object()
+        if not isinstance(node, (list, dict)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, list):
+            pending.extend(node)
+        else:
+            if node.get("/S") == "/Figure":
+                yield str(node.get("/Alt", ""))
+            if "/K" in node:
+                pending.append(node["/K"])
+
+
+def line_origin(textpage, obj, text):
+    """Find the first printed character even when PDFium collapses leading spaces."""
+    matrix = obj.get_matrix()
+    # Monospace fallback if the font has no usable character boxes.
+    unit = 0.6 * obj.get_font_size() * abs(matrix.a)
+    padding = len(text) - len(text.lstrip())
+    origin = matrix.e + padding * unit
+    if padding:
+        start = textpage.get_index(matrix.e + unit / 2, matrix.f, 0.5, 0.5)
+        if start is not None and start + padding < textpage.count_chars():
+            idx = start + padding
+            if textpage.get_text_range(idx, 1) == text[padding]:
+                left, _, right, _ = textpage.get_charbox(idx, loose=True)
+                if right > left:
+                    origin, unit = left, right - left
+    return origin, unit
+
+
+def page_content(page, number, result):
+    width, height = page.get_size()
+    margin = 44 if result["engine"] == "weasyprint" else 0
+    fail = result["failures"]
+    with closing(page.render(scale=0.7, crop=(0, margin, 0, margin), grayscale=True)) as bitmap:
+        if bitmap.to_pil().getextrema()[0] > 246:
+            fail.append(f"Blank page {number}")
+    rasters = 0
+    overflow = False
+    baseline = None
+    lines = []
+    kinds = [pdfium.raw.FPDF_PAGEOBJ_IMAGE, pdfium.raw.FPDF_PAGEOBJ_TEXT]
+    with closing(page.get_textpage()) as textpage:
+        for obj in page.get_objects(filter=kinds, textpage=textpage):
+            x, y, right, top = obj.get_bounds()
+            if x < -1 or right > width + 1 or y < -1 or top > height + 1:
+                overflow = True
+            if obj.type == pdfium.raw.FPDF_PAGEOBJ_IMAGE:
+                rasters += 1
+                continue
+            font = obj.get_font()
+            name = font.get_base_name()
+            result["fonts"][name] = font.is_embedded
+            text = obj.extract()
+            if "\ufffd" in text or "LastResort" in name:
+                fail.append(f"Possible missing glyphs on page {number}: {text[:50]!r}")
+            if not text.strip() or not margin <= (y + top) / 2 <= height - margin:
+                continue
+            # Syntax highlighting splits a single code line into many coloured objects.
+            current = obj.get_matrix().f
+            if baseline is not None and abs(current - baseline) < 0.5:
+                previous, origin, unit, _ = lines[-1]
+                lines[-1] = (previous + text, origin, unit, number)
+            else:
+                baseline = current
+                origin, unit = line_origin(textpage, obj, text)
+                lines.append((text.lstrip(), origin, unit, number))
+    if overflow:
+        fail.append(f"Content exceeds page {number} bounds")
+    return lines, rasters
+
+
+def check_pdf(soup, doc, pdf, blocks, result):
     fail, warn = result["failures"], result["warnings"]
-    result["pages"] = len(doc)
-    fonts = {}
+    fonts = result["fonts"] = {}
     lines, pages, links = [], [], set()
     rasters = 0
-    for number, page in enumerate(doc, start=1):
-        for xref, _, _, name, *_ in page.get_fonts():
-            if name not in fonts:
-                fonts[name] = bool(xref and doc.extract_font(xref)[3])
-        for link in page.get_links():
-            if link.get("uri"):
-                links.add(link["uri"])
-        width, height = page.rect.width, page.rect.height
-        images = page.get_image_info()
-        rasters += len(images)
-        margin = 44 if result["engine"] == "weasyprint" else 0
-        body = pymupdf.Rect(0, margin, width, height - margin)
-        pix = page.get_pixmap(
-            matrix=pymupdf.Matrix(0.7, 0.7), colorspace=pymupdf.csGRAY, alpha=False, clip=body
-        )
-        if not pix.samples or min(pix.samples) > 246:
-            fail.append(f"Blank page {number}")
-        page_lines = []
-        overflow = any(im["bbox"][0] < -1 or im["bbox"][2] > width + 1 for im in images)
-        for block in page.get_text(
-            "dict",
-            flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES,
-            clip=pymupdf.INFINITE_RECT(),
-        )["blocks"]:
-            for line in block.get("lines", []):
-                x, y, r, b = line["bbox"]
-                text = "".join(s["text"] for s in line["spans"])
-                if "\ufffd" in text or any("LastResort" in s["font"] for s in line["spans"]):
-                    fail.append(f"Possible missing glyphs on page {number}: {text[:50]!r}")
-                if not text.strip():
-                    continue
-                if x < -1 or r > width + 1 or y < -1 or b > height + 1:
-                    overflow = True
-                if not body.contains(pymupdf.Point(x, (y + b) / 2)):
-                    continue
-                page_lines.append(text)
-                lines.append((text, x, (r - x) / max(1, len(text)), number))
-        if overflow:
-            fail.append(f"Content exceeds page {number} bounds")
-        pages.append(page_lines)
-    result["fonts"] = fonts
+    with pdfium.PdfDocument(pdf) as rendered:
+        result["pages"] = len(rendered)
+        for number, page in enumerate(rendered, start=1):
+            with closing(page):
+                page_lines, count = page_content(page, number, result)
+            lines.extend(page_lines)
+            pages.append([line[0] for line in page_lines])
+            rasters += count
+    for page in doc.pages:
+        for ref in page.annotations or []:
+            link = ref.get_object()
+            if "/A" in link and "/URI" in link["/A"]:
+                links.add(link["/A"]["/URI"])
     unembedded = sorted(name for name, embedded in fonts.items() if not embedded)
     if unembedded:
         warn.append("Unembedded fonts: " + ", ".join(unembedded))
-    if doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] != "xref":
+    if "/StructTreeRoot" not in doc.root_object:
         warn.append("PDF has no structure tags")
     else:
         # SVGs are vector paths, so raster counts alone miss lost diagrams.
-        figures = Counter(
-            doc.xref_get_key(xref, "Alt")[1]
-            for xref in range(1, doc.xref_length())
-            if doc.xref_get_key(xref, "S")[1] == "/Figure"
-        )
+        figures = Counter(figure_labels(doc))
         expected_alt = Counter(img["alt"] for img in soup.select("img[alt]") if img["alt"])
         for label in expected_alt - figures:
             fail.append(f"Missing PDF figure or alternative text: {label[:85]}")
@@ -218,6 +268,18 @@ def check_pdf(soup, doc, blocks, result):
             missing.append(part[:65])
     if missing:
         fail.append(f"{len(missing)} missing or changed PDF text runs: {', '.join(missing[:4])}")
+    # Only use unambiguous anchors. Running titles, repeated paragraphs and
+    # multi-column layouts make general reading order inference unreliable.
+    previous = -1
+    for paragraph in soup.select("p"):
+        label = compact(paragraph.get_text())
+        if len(label) < 8 or text.count(label) != 1:
+            continue
+        position = text.find(label)
+        if position < previous:
+            warn.append(f"PDF paragraph order may have changed near {paragraph.get_text()[:70]!r}")
+            break
+        previous = position
     expected = Counter(compact(soup.body.get_text()))
     retained = sum((expected & Counter(text)).values())
     result["text_coverage"] = (
@@ -259,15 +321,15 @@ def inspect_build(build):
         result["failures"].append("HTML does not match the Markdown source")
     blocks = check_html(soup, source.decode("utf-8-sig"), result)
     if build.pdf is not None:
-        with pymupdf.open(stream=build.pdf, filetype="pdf") as doc:
-            marker = doc.metadata.get("keywords", "")
+        with PdfReader(io.BytesIO(build.pdf)) as doc:
+            marker = build_marker(doc)
             if marker != f"mdprint:{result['engine']}:{digest(build.html)}":
                 result["failures"].append("PDF does not belong to this HTML build")
-            if MANIFEST in doc.embfile_names() or build.meta.get("embedded"):
+            if build.meta.get("embedded") or any(a.name == MANIFEST for a in doc.attachment_list):
                 meta, files = read_bundle(doc)
                 if files[meta["source"]] != source or meta["html_sha256"] != digest(build.html):
                     result["failures"].append("Embedded source bundle does not match this build")
-            check_pdf(soup, doc, blocks, result)
+            check_pdf(soup, doc, build.pdf, blocks, result)
     return result
 
 
@@ -285,18 +347,20 @@ def ink_difference(a: Image.Image, b: Image.Image) -> float:
     return delta / max(ink, 1)
 
 
+def render_page(doc, index, dpi):
+    with closing(doc[index]) as page, closing(page.render(scale=dpi / 72)) as bitmap:
+        return page.get_size(), bitmap.to_pil().copy()
+
+
 def compare_reference(pdf, reference, result, tolerance, dpi):
-    with pymupdf.open(stream=pdf, filetype="pdf") as doc, pymupdf.open(reference) as approved:
+    with pdfium.PdfDocument(pdf) as doc, pdfium.PdfDocument(reference) as approved:
         if len(approved) != len(doc):
             result["failures"].append(f"Page count changed from {len(approved)} to {len(doc)}")
         changes = []
         for n in range(min(len(doc), len(approved))):
-            a, b = doc[n], approved[n]
-            change = (
-                ink_difference(a.get_pixmap(dpi=dpi).pil_image(), b.get_pixmap(dpi=dpi).pil_image())
-                if a.rect == b.rect
-                else 1.0
-            )
+            size_a, a = render_page(doc, n, dpi)
+            size_b, b = render_page(approved, n, dpi)
+            change = ink_difference(a, b) if size_a == size_b else 1.0
             changes.append(change)
             if change > tolerance:
                 result["failures"].append(

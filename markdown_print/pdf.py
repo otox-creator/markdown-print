@@ -11,13 +11,16 @@ from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-import pymupdf
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NumberObject, TextStringObject
 
 from .assets import Assets, digest
 from .document import Document
 
 MANIFEST = "manifest.json"
 FORMAT = "markdown-print/1"
+MAX_MANIFEST = 2_000_000
+MAX_BUNDLE = 128 * 1024 * 1024
 
 
 def choose_engine(requested: str) -> str:
@@ -89,7 +92,8 @@ def manifest(
             "mdit-py-plugins",
             "pygments",
             "matplotlib",
-            "pymupdf",
+            "pypdf",
+            "pypdfium2",
             "beautifulsoup4",
             "pillow",
             "tinycss2",
@@ -108,45 +112,49 @@ def manifest(
         "versions": versions,
         "python": sys.version.split()[0],
         "sha256": {name: digest(data) for name, data in assets.files.items()},
-        # PyMuPDF reads PDF name-tree keys as single-byte text. Keep those keys
-        # ASCII while retaining the original paths in the manifest and /UF.
+        # Keep the original format's ASCII keys. The manifest retains Unicode paths.
         "attachments": {name: quote(name) for name in assets.files} if embed else {},
     }
 
 
 def stamp(pdf: bytes, meta: dict, assets: Assets) -> bytes:
-    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-        metadata = doc.metadata
-        metadata["keywords"] = f"mdprint:{meta['engine']}:{meta['html_sha256']}"
-        doc.set_metadata(metadata)
-        if meta["embedded"]:
-            if MANIFEST in assets.files:
-                raise ValueError("manifest.json is reserved for source attachments")
-            raw_manifest = json.dumps(meta, indent=2, ensure_ascii=False).encode()
-            if (
-                len(raw_manifest) > 2_000_000
-                or sum(map(len, assets.files.values())) > 128 * 1024 * 1024
-            ):
-                raise ValueError("source bundle too large to recover")
-            for name, contents in assets.files.items():
-                filename = PurePosixPath(name).name
-                doc.embfile_add(
-                    meta["attachments"][name],
-                    contents,
-                    filename=quote(filename),
-                    ufilename=filename,
-                )
-            doc.embfile_add(MANIFEST, raw_manifest)
-        return doc.tobytes(garbage=3, deflate=True)
+    # Clone the whole document so tags, named destinations and outlines survive.
+    writer = PdfWriter(clone_from=io.BytesIO(pdf))
+    writer.add_metadata({"/Keywords": f"mdprint:{meta['engine']}:{meta['html_sha256']}"})
+    if meta["embedded"]:
+        if MANIFEST in assets.files:
+            raise ValueError("manifest.json is reserved for source attachments")
+        raw_manifest = json.dumps(meta, indent=2, ensure_ascii=False).encode()
+        if len(raw_manifest) > MAX_MANIFEST or sum(map(len, assets.files.values())) > MAX_BUNDLE:
+            raise ValueError("source bundle too large to recover")
+        for name, contents in {**assets.files, MANIFEST: raw_manifest}.items():
+            key = meta["attachments"].get(name, MANIFEST)
+            attachment = writer.add_attachment(key, contents)
+            attachment.alternative_name = TextStringObject(PurePosixPath(name).name)
+            attachment.size = NumberObject(len(contents))
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
-def read_bundle(doc: pymupdf.Document) -> tuple[dict, dict[str, bytes]]:
-    names = doc.embfile_names()
-    if MANIFEST not in names:
+def build_marker(doc: PdfReader) -> str:
+    return str((doc.metadata or {}).get("/Keywords", ""))
+
+
+def read_bundle(doc: PdfReader) -> tuple[dict, dict[str, bytes]]:
+    attachments = {}
+    for attachment in doc.attachment_list:
+        if attachment.name in attachments:
+            raise ValueError("duplicate attachment name")
+        attachments[attachment.name] = attachment
+    if MANIFEST not in attachments:
         raise ValueError("no embedded mdprint source. Render with --embed-source first.")
-    if doc.embfile_info(MANIFEST)["size"] > 2_000_000:
+    manifest_file = attachments[MANIFEST]
+    if (manifest_file.size or 0) > MAX_MANIFEST:
         raise ValueError("oversized manifest")
-    raw = doc.embfile_get(MANIFEST)
+    raw = manifest_file.content
+    if len(raw) > MAX_MANIFEST:
+        raise ValueError("oversized manifest")
     meta = json.loads(raw)
     if not isinstance(meta, dict) or meta.get("format") != FORMAT:
         raise ValueError("unknown source bundle format")
@@ -157,11 +165,13 @@ def read_bundle(doc: pymupdf.Document) -> tuple[dict, dict[str, bytes]]:
     if (
         not isinstance(hashes, dict)
         or not isinstance(mapping, dict)
-        or meta.get("source") not in hashes
+        or not isinstance(meta.get("source"), str)
+        or meta["source"] not in hashes
         or MANIFEST in hashes
         or set(hashes) != set(mapping)
-        or set(mapping.values()) != set(names) - {MANIFEST}
-        or len(names) != len(hashes) + 1
+        or not all(isinstance(key, str) for key in mapping.values())
+        or set(mapping.values()) != set(attachments) - {MANIFEST}
+        or len(attachments) != len(hashes) + 1
     ):
         raise ValueError("invalid or incomplete source bundle")
     files = {MANIFEST: raw}
@@ -178,11 +188,13 @@ def read_bundle(doc: pymupdf.Document) -> tuple[dict, dict[str, bytes]]:
             or "\x00" in name
         ):
             raise ValueError(f"unsafe attachment path: {name!r}")
-        key = mapping[name]
-        total += doc.embfile_info(key)["size"]
-        if total > 128 * 1024 * 1024:
+        attachment = attachments[mapping[name]]
+        if (attachment.size or 0) > MAX_BUNDLE - total:
             raise ValueError("source bundle exceeds 128 MiB")
-        data = doc.embfile_get(key)
+        data = attachment.content
+        total += len(data)
+        if total > MAX_BUNDLE:
+            raise ValueError("source bundle exceeds 128 MiB")
         if digest(data) != expected:
             raise ValueError(f"checksum mismatch for {name}")
         files[name] = data
@@ -190,7 +202,7 @@ def read_bundle(doc: pymupdf.Document) -> tuple[dict, dict[str, bytes]]:
 
 
 def extract(pdf: Path, directory: Path) -> Path:
-    with pymupdf.open(pdf) as doc:
+    with PdfReader(pdf) as doc:
         meta, files = read_bundle(doc)
     # A new empty root prevents following pre-existing symlinks or replacing user files.
     directory.mkdir(parents=True, exist_ok=False)

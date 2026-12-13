@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import pymupdf
 from bs4 import BeautifulSoup
+from pypdf import PdfReader
 
 from .assets import Assets, digest
 from .checks import compare_reference, inspect_build
+from .pdf import build_marker
 from .pipeline import Build, destinations, generate, publish
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,8 +57,8 @@ def existing(source, paths):
         if path.stat().st_mtime_ns < source.stat().st_mtime_ns:
             raise ValueError(f"stale output: {path}")
     pdf = paths["pdf"].read_bytes()
-    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-        parts = (doc.metadata.get("keywords") or "").split(":")
+    with PdfReader(io.BytesIO(pdf)) as doc:
+        parts = build_marker(doc).split(":")
         if len(parts) != 3 or parts[0] != "mdprint":
             raise ValueError("unverified legacy PDF. Render again to create a matched pair.")
     assets = Assets(source.parent)

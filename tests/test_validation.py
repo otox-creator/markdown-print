@@ -1,10 +1,11 @@
+import io
 import json
 import os
 from pathlib import Path
 
-import pymupdf
 import pytest
 from PIL import Image
+from pypdf import PdfReader, PdfWriter
 
 from markdown_print.assets import digest
 from markdown_print.checks import ink_difference, inspect_build
@@ -38,16 +39,41 @@ def test_recover_source_and_assets(tmp_path):
 
 @pytest.mark.parametrize("name", ["../x", "/x", "C:/x", "a\\..\\x", "ok.md"])
 def test_bundle_rejects_bad_names_and_checksum(name):
-    with pymupdf.open() as doc:
-        doc.new_page()
-        doc.embfile_add(name, b"changed")
-        doc.embfile_add(
+    with PdfWriter() as doc:
+        doc.add_blank_page(595, 842)
+        doc.add_attachment(name, b"changed")
+        doc.add_attachment(
             "manifest.json",
             json.dumps(
                 {"source": name, "format": FORMAT, "sha256": {name: digest(b"original")}}
             ).encode(),
         )
-        with pytest.raises(ValueError):
+        reason = "checksum mismatch" if name == "ok.md" else "unsafe attachment path"
+        with pytest.raises(ValueError, match=reason):
+            read_bundle(doc)
+
+
+def test_duplicate_attachments_rejected(tmp_path):
+    source = tmp_path / "note.md"
+    source.write_text("original")
+    pdf = tmp_path / "duplicate.pdf"
+    with PdfWriter(clone_from=io.BytesIO(generate(source, embed=True).pdf)) as writer:
+        writer.add_attachment(source.name, b"different")
+        writer.write(pdf)
+    with pytest.raises(ValueError, match="duplicate attachment"):
+        extract(pdf, tmp_path / "recovered")
+    assert not (tmp_path / "recovered").exists()
+
+
+def test_bundle_checks_actual_bytes_without_size_metadata(monkeypatch):
+    data = b"longer than allowed"
+    meta = {"source": "a.md", "format": FORMAT, "sha256": {"a.md": digest(data)}}
+    with PdfWriter() as doc:
+        doc.add_attachment("a.md", data)
+        doc.add_attachment("manifest.json", json.dumps(meta).encode())
+        assert read_bundle(doc)[1]["a.md"] == data
+        monkeypatch.setattr("markdown_print.pdf.MAX_BUNDLE", len(data) - 1)
+        with pytest.raises(ValueError, match="source bundle exceeds"):
             read_bundle(doc)
 
 
@@ -98,9 +124,9 @@ def test_blank_is_not_similar(tmp_path):
     src = tmp_path / "doc.md"
     src.write_text("one line")
     assert validate([str(src)]) == 0
-    with pymupdf.open() as doc:
-        doc.new_page()
-        doc.save(tmp_path / "blank.pdf")
+    with PdfWriter() as doc:
+        doc.add_blank_page(595, 842)
+        doc.write(tmp_path / "blank.pdf")
     args = [str(src), "--no-render", "--reference"]
     assert validate(args + [str(src.with_suffix(".pdf"))]) == 0
     assert validate(args + [str(tmp_path / "blank.pdf")]) == 1
@@ -127,6 +153,52 @@ def test_lost_indentation_and_corruption(tmp_path):
     assert any("Markdown and HTML" in f for f in inspect_build(build)["failures"])
 
 
+@pytest.mark.parametrize("language", ["", "python", "unknown-fence"])
+def test_indent_in_plain_and_highlighted_code(tmp_path, language):
+    src = tmp_path / "nested.md"
+    src.write_text(
+        f"~~~{language}\nfor row in rows:\n    if row:\n        print(row)\n    count += 1\n~~~"
+    )
+    result = inspect_build(generate(src))
+    assert not result["failures"] and not result["warnings"], result
+
+
+def test_wrapped_line_keeps_text(tmp_path):
+    src = tmp_path / "long-code.md"
+    src.write_text("~~~python\nprint('" + "0" * 180 + "')\n~~~")
+    result = inspect_build(generate(src, Options(paper="A5")))
+    assert not result["failures"], result
+    assert any("wraps" in w for w in result["warnings"])
+
+
+def test_repeated_paragraph_missing_from_pdf(tmp_path):
+    src = tmp_path / "repeated.md"
+    src.write_text("Ticket 123\n\nTicket 123\n\nA different line")
+    css = tmp_path / "hide.css"
+    css.write_text("p:nth-of-type(2) {display: none}")
+    assert not inspect_build(generate(src))["warnings"]
+    result = inspect_build(generate(src, css=css))
+    assert any("text runs" in f for f in result["failures"])
+
+
+def test_reordered_pdf_warns_even_at_full_coverage(tmp_path):
+    src = tmp_path / "order.md"
+    src.write_text("First observation\n\nSecond observation\n\nThird observation")
+    css = tmp_path / "reverse.css"
+    css.write_text("body {display: flex; flex-direction: column-reverse}")
+    result = inspect_build(generate(src, css=css))
+    assert result["text_coverage"] == 100
+    assert any("paragraph order" in w for w in result["warnings"])
+
+
+def test_content_beyond_page_edge(tmp_path):
+    src = tmp_path / "edge.md"
+    src.write_text("# Title\n\nA line partly off the page")
+    css = tmp_path / "offset.css"
+    css.write_text("p {position: relative; left: 500pt}")
+    assert any("bounds" in f for f in inspect_build(generate(src, css=css))["failures"])
+
+
 def test_multipage_table(tmp_path):
     src = tmp_path / "large.md"
     src.write_text("|Entry|Amount|\n|---|---|\n" + "".join(f"|ITEM-{i}|{i}|\n" for i in range(90)))
@@ -135,8 +207,8 @@ def test_multipage_table(tmp_path):
     assert result["pages"] > 1
     assert not result["failures"]
     assert any("Table spans" in w for w in result["warnings"])
-    with pymupdf.open(stream=build.pdf, filetype="pdf") as pdf:
-        assert all("Entry" in p.get_text() for p in pdf)
+    with PdfReader(io.BytesIO(build.pdf)) as pdf:
+        assert all("Entry" in p.extract_text() for p in pdf.pages)
 
 
 def test_stale_asset(tmp_path):
@@ -163,8 +235,8 @@ def test_hidden_vector_figure(tmp_path):
 def test_pdf_without_attachments(tmp_path):
     src = tmp_path / "doc.md"
     src.write_text("original")
-    with pymupdf.open(stream=generate(src).pdf, filetype="pdf") as doc:
-        assert not doc.embfile_names()
+    with PdfReader(io.BytesIO(generate(src).pdf)) as doc:
+        assert not list(doc.attachment_list)
 
 
 def test_unicode_source_and_image_names(tmp_path):

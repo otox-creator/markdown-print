@@ -1,18 +1,31 @@
 # Markdown Print
 
-Turn a UTF-8 Markdown file into an HTML reading copy and a printable PDF. The default output is A4 with a serif body face. You can check the result before saving it, and optionally carry the original source inside the PDF.
+Turn one Markdown file into a readable HTML page and a printable PDF. Check both against the source before saving. Optionally attach the original Markdown, CSS and images to the PDF so a recipient can recover the files and edit them.
+
+**Experimental.** Designed for local use with trusted documents. A passing check can still miss a layout problem. Review important PDFs before sharing.
+
+<p align="center">
+  <a href="docs/previews/field-notes-1.png"><img width="48%" src="docs/previews/field-notes-1.png" alt="Page one of Measuring a river, with a table of contents, timing table and annotated river diagram"></a>
+  <a href="docs/previews/field-notes-2.png"><img width="48%" src="docs/previews/field-notes-2.png" alt="Page two, with highlighted Python, a standard deviation equation and a footnote"></a>
+</p>
+
+These are both pages of [the field report](examples/field-notes.md) in the technical theme. Select either page to enlarge it.
+
+Use Markdown Print when you want a matched pair, a check for missing text or assets, and an optional way to recover the source from the PDF. For a workflow built around citations, Word documents or many input formats, [Pandoc](https://pandoc.org/MANUAL.html) is a better starting point.
 
 ## Start here
 
 The checkout uses [uv](https://docs.astral.sh/uv/) to manage Python 3.12 or newer and the versions in [uv.lock](uv.lock). WeasyPrint needs Pango. On macOS, install missing prerequisites with `brew install uv pango`. On other platforms, follow [WeasyPrint's installation guide](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation).
 
 ~~~sh
-./start.sh
-./start.sh examples/field-notes.md --theme technical --toc --check --open
+./start.sh examples/field-notes.md --theme technical --toc \
+  --css examples/field-notes.css --self-contained --check --out-dir output
 ./validate.sh --strict --out-dir output/checks
 ~~~
 
-The first command renders [the original example](examples/lorem-ipsum.md). The second renders [a field report](examples/field-notes.md) and opens the PDF. The last checks both examples. The first run downloads Python dependencies. Later runs use the locked environment. The launchers handle a broken interpreter link in .venv and keep your working directory intact.
+The first command produces the example above in `output/` and prints both paths. Add `--open` to open the PDF. The second runs strict checks on fresh copies of both bundled examples with the default settings. Running `./start.sh` alone renders [the original example](examples/lorem-ipsum.md).
+
+The Bash launchers download dependencies on first use and reuse the locked environment. They keep your working directory intact. The default input encoding is UTF-8, the default paper is A4 and the default theme is classic.
 
 For your own file, use a relative or absolute path. Quote paths containing spaces.
 
@@ -44,13 +57,15 @@ Each file is staged before publication. Publication is atomic per file. A disk e
 
 ## Styling and Markdown
 
-| Theme | Intended use |
+Use `--theme` to select a style. Each preview shows the same passage with embedded fonts.
+
+| Theme | Preview |
 | --- | --- |
-| classic | Reports and essays with blue headings and a serif body |
-| technical | Compact sans serif, teal headings and highlighted code |
-| report | Business reports with a prominent title and dark table headers |
-| minimal | Restrained neutral headings and light rules |
-| print | Compact black and white output for paper |
+| **classic** · Serif body and blue headings for essays | <img src="docs/previews/classic.png" width="370" alt="Classic theme with a blue rule under the title"> |
+| **technical** · Compact sans serif with teal accents | <img src="docs/previews/technical.png" width="370" alt="Technical theme with compact table rows"> |
+| **report** · Prominent title and dark table headers | <img src="docs/previews/report.png" width="370" alt="Report theme with a copper rule and navy header row"> |
+| **minimal** · Neutral headings and light rules | <img src="docs/previews/minimal.png" width="370" alt="Minimal theme with a light title weight"> |
+| **print** · Compact black and white for paper | <img src="docs/previews/print.png" width="370" alt="Print theme with black rules and no coloured fills"> |
 
 Use **--paper A4**, **A5**, **Letter** or **Legal**. Set **--title** to override metadata. Otherwise the first parsed H1 supplies the title, with the input stem as the fallback. Set **--lang** to a language tag such as en-GB. The default is en.
 
@@ -92,10 +107,10 @@ Use the PDF path printed by the first command if it received a suffix. Extractio
 
 **Default validation makes a fresh, versioned pair** from the default rendering options. The validator checks those exact bytes and prints both paths. For a custom theme or stylesheet, render with --check. To inspect an existing pair use --no-render and point --stem at its path without the extension. A missing file, old modification time, changed Markdown, mismatched HTML digest or changed local asset under the source folder fails validation. Remote and outside-root resources are not fetched again. Pre-0.2 PDFs lack a build identity and must be regenerated once.
 
-The report lists failures and warnings separately.
+The report lists failures and warnings separately. The source and HTML digests help catch stale or mixed builds. They do not prove who created the PDF. A page can contain all the expected text and still have overlapping columns, poor contrast or the wrong diagram. Use a reviewed reference PDF to detect visual changes.
 
 * **Failures** include missing or reordered source text in HTML, corrupted code, missing PDF text, missing images, broken fragment links, duplicate IDs, likely missing glyphs, blank pages, content beyond page edges and failed reference checks.
-* **Warnings** include missing image descriptions, missing PDF tags, unembedded fonts, possible isolated headings, split tables, wrapped code and changed external link annotations.
+* **Warnings** include missing image descriptions, missing PDF tags, unembedded fonts, possible isolated headings, split tables, wrapped code and changed external link annotations. The validator also flags changes in the extracted order of distinct paragraphs. Short or repeated text can be ambiguous, and multi-column layouts may extract in a different order.
 * **--strict** turns warnings into failures. Exit status 0 means the requested checks passed, 1 means a failure and 2 means invalid command syntax. **--json** writes one record per input, including failures. It replaces the specified JSON report.
 * **--reference** compares corresponding PDF pages at the same resolution (default 96 DPI). It divides absolute colour differences by the ink on either page. The default tolerance permits a 1% difference per page. For repeatable tests, keep a reviewed PDF produced with the same fonts, theme and renderer. A PDF from another tool such as Pandoc can also be inspected, though its layout may differ deliberately.
 * The old aggregate similarity score has been retired. **--min-score** now applies only to character coverage. Missing content can fail even with 100% coverage. Text extraction, code indentation and page-layout checks are heuristics. Review important documents visually. Tagged output alone does not establish accessibility compliance.
@@ -115,7 +130,7 @@ Use either engine or both. The check runs offline, blocks document scripts, chec
 
 Local images resolve from the Markdown directory. Font and image URLs in custom CSS resolve from the CSS directory. PNG, JPEG, GIF, WebP and simple SVG files are supported. SVG scripts, style blocks and external references are rejected. CSS imports are disabled. Keep individual assets under 16 MiB and source bundles under 128 MiB.
 
-By default raw HTML displays as text, network assets are blocked and local resources must remain under the relevant input directory. **--allow-html** permits a limited set of structural tags. **--allow-remote** enables HTTP and HTTPS asset downloads without redirects. **--allow-outside** permits local assets outside those roots. Only enable these for inputs you trust. Rendering arbitrary untrusted documents or CSS requires additional process isolation.
+By default raw HTML displays as text, network assets are blocked and local resources must remain under the relevant input directory. **--allow-html** permits a limited set of structural tags. **--allow-remote** enables HTTP and HTTPS asset downloads without redirects. **--allow-outside** permits local assets outside those roots. Only enable these for inputs you trust. See [security and privacy](SECURITY.md) before automating document processing.
 
 The default engine is WeasyPrint. **--engine weasyprint** requires it explicitly. Auto mode uses xhtml2pdf if WeasyPrint cannot load and the fallback extra is installed. **--engine xhtml2pdf** selects it directly. The fallback has simplified CSS, no running headers or page counters, and no tagged PDF output. Render-time errors are reported directly.
 
@@ -124,10 +139,19 @@ The default engine is WeasyPrint. **--engine weasyprint** requires it explicitly
 ~~~sh
 uv sync --frozen --all-extras
 uv run --frozen --all-extras pytest
-uv run --frozen --all-extras ruff check markdown_print tests
-uv build --wheel
+uv run --frozen --all-extras ruff check markdown_print tests mdprint.py validate.py
+uv run --frozen --all-extras ruff format --check markdown_print tests mdprint.py validate.py
+uv build
 ~~~
 
 For an independent installation use `python -m pip install .` in a Python 3.12+ virtual environment. Install `'.[browser,fallback]'` for both optional extras. Use the installed commands directly. The checkout launchers require uv. The lockfile provides the tested Python dependency versions. Native Pango libraries, fonts and optional browser binaries are managed separately.
 
+The [CI workflow](.github/workflows/ci.yml) runs the tests, renders both examples and checks an installed wheel on Linux and macOS with Python 3.12, 3.13 and 3.14. For a local walkthrough see [AGENTS.md](AGENTS.md). To refresh the images after a design change, install Poppler (`brew install poppler` or `sudo apt install poppler-utils`), sync the environment and run `./scripts/update-previews.sh`. Review the images before committing them.
+
 The CLI lives in [cli.py](markdown_print/cli.py). [pipeline.py](markdown_print/pipeline.py) coordinates builds, [document.py](markdown_print/document.py) handles Markdown, and [pdf.py](markdown_print/pdf.py) handles PDF output and source recovery. Validation rules live in [checks.py](markdown_print/checks.py).
+
+## License
+
+Markdown Print is available under the [MIT License](LICENSE). Keep the copyright and license notice with copies or substantial portions of the software. Your documents and assets retain their own licenses.
+
+Dependencies keep their own terms. The PDF tools are [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE) for metadata, structure and attachments, and [pypdfium2](https://github.com/pypdfium2-team/pypdfium2#licensing) for inspecting and comparing pages. If you redistribute a binary that bundles PDFium, include the license notices supplied with it.
