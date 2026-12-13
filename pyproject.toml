@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "markdown-print"
+version = "0.2.0"
+description = "Render, verify and recover portable Markdown documents"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "beautifulsoup4>=4.13,<5",
+  "markdown-it-py>=4.0,<5",
+  "mdit-py-plugins>=0.5,<1",
+  "matplotlib>=3.10,<4",
+  "pillow>=11",
+  "pygments>=2.19,<3",
+  "pymupdf>=1.26,<2",
+  "tinycss2>=1.4,<2",
+  "weasyprint>=69,<71",
+]
+
+[project.optional-dependencies]
+fallback = ["xhtml2pdf>=0.2.17,<0.3"]
+browser = ["playwright>=1.49,<2"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[project.scripts]
+mdprint = "markdown_print.cli:main"
+mdprint-validate = "markdown_print.validation:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["markdown_print"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"examples/field-notes.md" = "markdown_print/examples/field-notes.md"
+"examples/field-notes.css" = "markdown_print/examples/field-notes.css"
+"examples/reach.svg" = "markdown_print/examples/reach.svg"
+"examples/lorem-ipsum.md" = "markdown_print/examples/lorem-ipsum.md"
+
+[tool.hatch.build.targets.sdist]
+include = ["/markdown_print", "/examples/*.md", "/examples/*.svg", "/examples/*.css", "/tests",
+           "/README.md", "/pyproject.toml", "/uv.lock", "/*.sh", "/*.py", "/requirements*.txt"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,4 @@
+/* Give the calculation and its notes a dedicated page. */
+@media print {
+  #reproducing-the-result { break-before: page; margin-top: 0; }
+}

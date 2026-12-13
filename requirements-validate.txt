@@ -1,4 +1,2 @@
-pymupdf>=1.25
-pillow>=11
-beautifulsoup4>=4.12
-playwright>=1.49
+# Core validation is included. This extra enables WebKit / Firefox screenshots.
+.[browser]
